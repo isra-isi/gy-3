@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="sv">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="cyberrage-gymnasiumarbete">
+    <title>Cyberrage</title>
+    <link rel="stylesheet" href="styles.css">
+    <script src="logg.js"></script> <!-- håller koll på användarbeteende -->
+</head>
+<body class="rate">
+    <div class="betyg-kort">
+    <div id="betyg-del">
+    <h2>Rate us</h2>
+    <p id="betyg-text">Drag the circle</p> 
+
+    <div class="smileys" id="smileys">
+        <span data-grans="0" style="--v:0">😐</span>
+        <span data-grans="3" style="--v:0.3">😄</span>
+        <span data-grans="6" style="--v:0.6">😞</span>
+        <span data-grans="10" style="--v:1">😟</span>
+    </div>
+
+    <input type="range" id="betyg-range" min="0" max="10" step="1" value="3">
+    <div class="skala"><span style="--v:0">0</span><span style="--v:0.3">3</span><span style="--v:0.6">6</span><span style="--v:1">10</span></div>
+
+    <button class="btn btn-primär" id="skicka">Submit</button>
+    </div>
+    
+    <div id="resultat" style="display:none;">
+        <div class="resultat-text">
+        <p class="litten-etiket">YOUR RESULTS</p> <!-- här visas resultatet, vilken personlighet-->
+        <h2>You are the personalaty type:</h2>
+        <p id="typ-namn">type</p>
+        </p><p id="typ-text"></p>
+        
+    </div>
+
+        <div class="kort-rad">
+
+            <div class="resultat-kort" id="resultat-detaljer">
+                <p id="etikett-liten">RESULTS</p>
+                <p>Time it took: <span id="res-tid"></span></p>
+                <p>Misclick: <span id="res-felklick"></span></p>
+                <p>Popups closed: <span id="res-stangda"></span></p>
+                <p>Popups clicked <span id="res-klickade"></span></p>
+                <p>Rating you gave us: <span id="res-betyg"></span></p>
+            </div>
+
+            <div class="resultat-kort" id="lb-kort">
+                <p class="liten-etikett">LEADERBOARD</p>
+                <p id="lb-plats">loading...</p>
+                <table id="lb-tabell"></table>
+            </div>
+
+        </div>
+        <p class="resultat-tack">Hope you learned something, xo cyberrage</p>
+    </div>
+    </div>
+  <script type="module">
+    import { auth, db } from "./firebase.js";
+    import { onAuthStateChanged } from "https://www.gstatic.com/firebasejs/12.19.0/firebase-auth.js";
+    import { doc, setDoc, collection, query, orderBy, getDocs }
+     from "https://www.gstatic.com/firebasejs/12.19.0/firebase-firestore.js";
+    onAuthStateChanged(auth, (user) => {
+        if (!user) window.location.href = "login.html";
+    });
+
+    // Reglage + smileys
+    const range = document.getElementById("betyg-range");
+    const text = document.getElementById("betyg-text");
+    const smileys = [...document.querySelectorAll("#smileys span")];
+
+    function uppdatera() {
+        const v = Number(range.value);
+        let närmast = smileys[0];
+        smileys.forEach(s => {
+            if (Math.abs(Number(s.dataset.grans) - v) <= Math.abs(Number(närmast.dataset.grans) - v))
+                närmast = s;
+        });
+        smileys.forEach(s => s.classList.toggle("aktiv", s === närmast));
+        text.textContent = "You gave us " + v + " out of 10";
+    }
+    range.addEventListener("input", uppdatera);
+    uppdatera();
+     //Räknar poängsystem, räknar ut din plats och fyller leaderboard-kortet
+    async function laddaLeaderboard(user, l) {
+        try {
+            const poang = Math.round(l.tidMs / 1000)
+            + l.felklick * 5
+            + l.popupsKlickade * 20;
+
+         await setDoc(doc(db, "leaderboard", user.uid), {
+            namn: "U-" + user.uid.slice(0, 4),
+            tidMs: l.tidMs,
+            felklick: l.felklick,
+            popupsKlickade: l.popupsKlickade,
+            poang: poang
+         });
+
+            // Alla poäng högst först
+            const snap = await getDocs(query(collection(db, "leaderboard"), orderBy("poang", "asc")));
+            const plats = snap.docs.findIndex((d) => d.id === user.uid) + 1;
+            document.getElementById("lb-plats").textContent = "Your place: " + plats + " of " + snap.size ;
+
+            // Topp 10 i tabellen
+            snap.docs.slice(0, 10).forEach((d, i) => {
+                const tr = document.createElement("tr");
+                //visar alla värden i leaderboard
+                tr.innerHTML =
+                  "<td>" + (i + 1) + "</td>" +
+                  "<td></td>" +
+                  "<td>" + "time: " + formatTid(d.data().tidMs) + "</td>" +
+                  "<td>" + "misclick: " + d.data().felklick + "</td>" +
+                  "<td>" + "popups clicked: " + d.data().popupsKlickade + "</td>" +
+                  "<td>" + "points: " + d.data().poang + "</td>";
+                tr.children[1].textContent = d.data().namn;
+                if (d.id === user.uid) tr.className = "me";   // markerar din rad
+                document.getElementById("lb-tabell").appendChild(tr);
+            });
+        } catch (e) {
+            console.log("Leaderboard-fel:", e);
+            document.getElementById("lb-plats").textContent = "Could not load leaderboard";
+        }
+    }
+
+
+    // Skicka in betyg
+    let skickat = false;
+    let sparatBetyg = null;
+
+document.getElementById("skicka").addEventListener("click", () => {
+    const knapp = document.getElementById("skicka");
+
+    // Första klicket: lås reglaget och byt knapp till resultat
+    if (!skickat) {
+        range.disabled = true;
+        sparatBetyg = Number(range.value);
+        knapp.textContent = "Results";
+        skickat = true;
+        return;
+    }
+    //andra klicket: stoppa klockan,spara och visa betyg
+    loggaSlut();
+        const l = hamtaLogg() || {tidMs: 0, felklick: 0, popupsStangda: 0, popupsKlickade: 0};
+        const typNyckel= valjTyp(l);
+        const typ=PERSONLIGHETER[typNyckel];
+
+        const klick = Number(localStorage.getItem("falleklick")) || 0;
+        const user = auth.currentUser;
+        if (user && db) {
+            setDoc(doc(db, "resultat", user.uid), {
+                betyg: sparatBetyg,
+                falleKlick: klick,
+                beteende: l,
+                personlighet: typNyckel,
+                tidstampel: new Date().toISOString()
+            }).catch((e) => console.log("Kunde inte spara till Firestore:", e));
+        } else {
+            localStorage.setItem("betyg", sparatBetyg);
+        }
+    
+
+    // Andra klicket: byt ut allt mot resultatet och tacket
+    
+
+    document.getElementById("typ-namn").textContent = typ.namn;
+    document.getElementById("typ-text").textContent = typ.text;
+    document.getElementById("res-tid").textContent = formatTid(l.tidMs);
+    document.getElementById("res-felklick").textContent = l.felklick;
+    document.getElementById("res-stangda").textContent = l.popupsStangda;
+    document.getElementById("res-klickade").textContent = l.popupsKlickade;
+    document.getElementById("res-betyg").textContent = sparatBetyg
+    document.getElementById("betyg-del").style.display = "none";
+    document.getElementById("resultat").style.display = "block";
+    if (user) laddaLeaderboard(user, l);
+});
+   </script>
+</body>
+</html>
